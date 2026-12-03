@@ -273,3 +273,7 @@ mod tests {
         assert!(Signature::<MlDsa44>::try_from([0; 100].as_slice()).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "tests/ml_dsa_kat.rs"]
+mod kat;

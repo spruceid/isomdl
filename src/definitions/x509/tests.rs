@@ -468,17 +468,28 @@ impl<P: crate::cose::ml_dsa::ParameterSet> MlDsaTestPki<P> {
     }
 
     pub fn generate(eku: ObjectIdentifier) -> Self {
+        Self::from_seeds(&random(), &random(), default_validity(), eku)
+    }
+
+    /// The PKI of two given keys, for test vectors: `validity` is the one of both
+    /// certificates. The serial numbers are still random.
+    pub fn from_seeds(
+        root_seed: &[u8; 32],
+        leaf_seed: &[u8; 32],
+        validity: Validity,
+        eku: ObjectIdentifier,
+    ) -> Self {
         use crate::cose::ml_dsa::{Signature, SigningKey};
 
-        let root_key = SigningKey::<P>::from_seed(&random());
-        let leaf_key = SigningKey::<P>::from_seed(&random());
+        let root_key = SigningKey::<P>::from_seed(root_seed);
+        let leaf_key = SigningKey::<P>::from_seed(leaf_seed);
         let issuer: Name = "CN=issuer,C=US".parse().unwrap();
 
         let mut prepared_root = prepare_root_certificate(
             &root_key,
             issuer.clone(),
             TestPki::CRL_URL.to_string(),
-            default_validity(),
+            validity,
         );
         let signature: Signature<P> = root_key.sign(&prepared_root.finalize().unwrap());
         let root: Certificate = prepared_root
@@ -491,7 +502,7 @@ impl<P: crate::cose::ml_dsa::ParameterSet> MlDsaTestPki<P> {
             issuer.clone(),
             TestPki::DEFAULT_SUBJECT.parse().unwrap(),
             TestPki::CRL_URL.to_string(),
-            default_validity(),
+            validity,
             eku,
         );
         let signature: Signature<P> = root_key.sign(&prepared_leaf.finalize().unwrap());
@@ -510,7 +521,22 @@ impl<P: crate::cose::ml_dsa::ParameterSet> MlDsaTestPki<P> {
 
     /// See [`TestPki::fetcher_revoking`].
     pub fn fetcher_revoking(&self, revoked_serials: &[SerialNumber]) -> StaticCrlFetcher {
-        let der = create_crl_signed_with(
+        let now = std::time::SystemTime::now();
+        StaticCrlFetcher::from_der(&self.crl(
+            Time::try_from(now).unwrap(),
+            Time::try_from(now + Duration::from_secs(86400)).unwrap(),
+            revoked_serials,
+        ))
+    }
+
+    /// A DER-encoded CRL of the root, valid from `this_update` to `next_update`.
+    pub fn crl(
+        &self,
+        this_update: Time,
+        next_update: Time,
+        revoked_serials: &[SerialNumber],
+    ) -> Vec<u8> {
+        create_crl_signed_with(
             self.issuer.clone(),
             &self.root,
             P::OID,
@@ -518,11 +544,10 @@ impl<P: crate::cose::ml_dsa::ParameterSet> MlDsaTestPki<P> {
                 let signature: crate::cose::ml_dsa::Signature<P> = self.root_key.sign(tbs);
                 signature.to_bitstring().unwrap()
             },
+            this_update,
+            next_update,
             revoked_serials,
-        );
-        StaticCrlFetcher {
-            crl: CertificateList::from_der(&der).expect("built an undecodable CRL"),
-        }
+        )
     }
 
     pub fn fetcher(&self) -> StaticCrlFetcher {
@@ -555,6 +580,14 @@ impl<P: crate::cose::ml_dsa::ParameterSet> MlDsaTestPki<P> {
 /// No HTTP involved, so it works without the `reqwest` feature.
 pub(crate) struct StaticCrlFetcher {
     crl: CertificateList,
+}
+
+impl StaticCrlFetcher {
+    pub fn from_der(der: &[u8]) -> Self {
+        Self {
+            crl: CertificateList::from_der(der).expect("an undecodable CRL"),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -607,6 +640,7 @@ pub(crate) fn create_crl(
     root_key: &p256::ecdsa::SigningKey,
     revoked_serials: &[SerialNumber],
 ) -> Vec<u8> {
+    let now = std::time::SystemTime::now();
     create_crl_signed_with(
         issuer,
         root_cert,
@@ -615,24 +649,25 @@ pub(crate) fn create_crl(
             let signature: ecdsa::Signature<NistP256> = root_key.sign(tbs);
             signature.to_der().to_bitstring().unwrap()
         },
+        Time::try_from(now).unwrap(),
+        Time::try_from(now + Duration::from_secs(86400)).unwrap(),
         revoked_serials,
     )
 }
 
 /// [`create_crl`] for a root key of any algorithm: `sign` returns the `signatureValue`
 /// over the to-be-signed CRL, and `algorithm` is the OID of its signature algorithm.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn create_crl_signed_with(
     issuer: Name,
     root_cert: &Certificate,
     algorithm: ObjectIdentifier,
     sign: impl FnOnce(&[u8]) -> der::asn1::BitString,
+    this_update: Time,
+    next_update: Time,
     revoked_serials: &[SerialNumber],
 ) -> Vec<u8> {
     use der::Encode;
-
-    let now = std::time::SystemTime::now();
-    let this_update = Time::try_from(now).unwrap();
-    let next_update = Time::try_from(now + Duration::from_secs(86400)).unwrap();
 
     let revoked_certificates = if revoked_serials.is_empty() {
         None

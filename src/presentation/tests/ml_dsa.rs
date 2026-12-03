@@ -21,7 +21,7 @@ use crate::definitions::x509::{
     validation::{AnyDocType, MdocProfile, ValidationOptions},
     X5Chain,
 };
-use crate::definitions::{DeviceKeyInfo, DeviceResponse};
+use crate::definitions::{DeviceKeyInfo, DeviceResponse, ValidityInfo};
 use crate::issuance::mdoc::test::{minimal_test_mdoc_builder_for, valid_for_a_year, MDL_DOC_TYPE};
 use crate::issuance::Mdoc;
 use crate::presentation::authentication::ResponseValidationOutcome;
@@ -30,6 +30,9 @@ use crate::presentation::reader_utils::{validate_response, ReaderValidationConfi
 use crate::presentation::test_utils::{
     tamper_device_signature, test_namespaces, TestExchange, TestReader, ISOMDL_NAMESPACE,
 };
+
+#[path = "ml_dsa_vectors.rs"]
+mod vectors;
 
 const ASK: &[(&str, &str, &[&str])] = &[(MDL_DOC_TYPE, ISOMDL_NAMESPACE, &["age_over_21"])];
 
@@ -44,7 +47,22 @@ where
     Sig: SignatureEncoding,
     P: ParameterSet,
 {
-    minimal_test_mdoc_builder_for(MDL_DOC_TYPE, valid_for_a_year())
+    issue_valid(x5chain, signer, device_key, valid_for_a_year())
+}
+
+/// [`issue`] with the validity of the MSO.
+fn issue_valid<S, Sig, P>(
+    x5chain: X5Chain,
+    signer: S,
+    device_key: &SigningKey<P>,
+    validity_info: ValidityInfo,
+) -> Mdoc
+where
+    S: Signer<Sig> + SignatureAlgorithm,
+    Sig: SignatureEncoding,
+    P: ParameterSet,
+{
+    minimal_test_mdoc_builder_for(MDL_DOC_TYPE, validity_info)
         .device_key_info(DeviceKeyInfo {
             device_key: CoseKey::AKP {
                 alg: akp_algorithm::<P>(),

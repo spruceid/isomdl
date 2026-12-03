@@ -192,3 +192,6 @@ algorithms, and the NIST OIDs in X.509. Session encryption and MAC device authen
 are still ECDH on P-256: an ML-DSA device key authenticates with a signature only.
 
 Worked examples: [ml_dsa.rs](src/presentation/tests/ml_dsa.rs).
+
+There are no published test vectors for ML-DSA in an mdoc. [test/ml_dsa](test/ml_dsa/README.md)
+has some, built on the NIST ACVP vectors and the RFC 9964 examples.

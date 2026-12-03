@@ -128,6 +128,9 @@ The reader side is simpler: `SessionManager` with `establish_session` and `handl
   type / namespace constants; `src/definitions/x509/tests.rs` has `TestPki` and
   `MlDsaTestPki`.
 - Test data lives in `tests/data/` and `test/` (per-module fixtures).
+- `test/ml_dsa/` has the ML-DSA known-answer vectors (NIST ACVP, RFC 9964) and the mdoc
+  vectors built on them; see its README. `src/presentation/tests/ml_dsa_vectors.rs` has
+  the ignored `generate` test that rewrites the mdoc vectors.
 - Uses `#[tokio::test]`, `#[test_log::test(tokio::test)]`, and `rstest` for parameterized tests.
 - `wiremock` for HTTP mocking (CRL tests).
 
