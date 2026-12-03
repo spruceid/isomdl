@@ -1,42 +1,7 @@
 use der::Encode;
-use ecdsa::{signature::Verifier, Signature, VerifyingKey};
-use p256::NistP256;
-use p384::NistP384;
 use x509_cert::Certificate;
 
-use crate::definitions::x509::util::{public_key, SupportedCurve};
-
-/// Macro to verify a DER-encoded signature for a specific curve.
-///
-/// This avoids code duplication while sidestepping the complex generic bounds
-/// required for ECDSA verification across multiple curves.
-macro_rules! verify_sig {
-    ($curve:ty, $signing_cert:expr, $signature_bytes:expr, $tbs:expr) => {{
-        let signing_key: VerifyingKey<$curve> = match public_key($signing_cert) {
-            Ok(pk) => pk,
-            Err(e) => {
-                tracing::error!("failed to decode signing certificate public key: {e:?}");
-                return false;
-            }
-        };
-
-        let sig: Signature<$curve> = match Signature::from_der($signature_bytes) {
-            Ok(sig) => sig,
-            Err(e) => {
-                tracing::error!("failed to parse signature: {e:?}");
-                return false;
-            }
-        };
-
-        match signing_key.verify($tbs, &sig) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::info!("signature verification failed: {e:?}");
-                false
-            }
-        }
-    }};
-}
+use crate::cose::PublicKey;
 
 /// Check that the issuer certificate signed the subject certificate.
 pub fn issuer_signed_subject(subject: &Certificate, issuer: &Certificate) -> bool {
@@ -60,14 +25,20 @@ pub(crate) fn verify_signature(
     signature_bytes: &[u8],
     tbs: &[u8],
 ) -> bool {
-    let Some(curve) = SupportedCurve::from_certificate(signing_cert) else {
-        tracing::error!("unsupported or missing curve OID in signing certificate");
-        return false;
+    let key = match PublicKey::from_certificate(signing_cert) {
+        Ok(key) => key,
+        Err(e) => {
+            tracing::error!("failed to decode signing certificate public key: {e}");
+            return false;
+        }
     };
 
-    match curve {
-        SupportedCurve::P256 => verify_sig!(NistP256, signing_cert, signature_bytes, tbs),
-        SupportedCurve::P384 => verify_sig!(NistP384, signing_cert, signature_bytes, tbs),
+    match key.verify_x509_signature(tbs, signature_bytes) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::info!("signature verification failed: {e:?}");
+            false
+        }
     }
 }
 

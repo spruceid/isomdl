@@ -444,6 +444,112 @@ impl TestPki {
     }
 }
 
+/// [`TestPki`] with ML-DSA keys: the root signs the leaf and the CRL with ML-DSA, and the
+/// leaf has an ML-DSA key.
+#[cfg(feature = "ml-dsa")]
+pub(crate) struct MlDsaTestPki<P: crate::cose::ml_dsa::ParameterSet> {
+    pub root: Certificate,
+    pub leaf: Certificate,
+    pub root_key: crate::cose::ml_dsa::SigningKey<P>,
+    pub leaf_key: crate::cose::ml_dsa::SigningKey<P>,
+    pub issuer: Name,
+}
+
+#[cfg(feature = "ml-dsa")]
+impl<P: crate::cose::ml_dsa::ParameterSet> MlDsaTestPki<P> {
+    /// A PKI whose leaf is a document signer.
+    pub fn issuer() -> Self {
+        Self::generate(EKU_MDOC_DS)
+    }
+
+    /// A PKI whose leaf is an mdoc reader.
+    pub fn reader() -> Self {
+        Self::generate(EKU_MDOC_READER)
+    }
+
+    pub fn generate(eku: ObjectIdentifier) -> Self {
+        use crate::cose::ml_dsa::{Signature, SigningKey};
+
+        let root_key = SigningKey::<P>::from_seed(&random());
+        let leaf_key = SigningKey::<P>::from_seed(&random());
+        let issuer: Name = "CN=issuer,C=US".parse().unwrap();
+
+        let mut prepared_root = prepare_root_certificate(
+            &root_key,
+            issuer.clone(),
+            TestPki::CRL_URL.to_string(),
+            default_validity(),
+        );
+        let signature: Signature<P> = root_key.sign(&prepared_root.finalize().unwrap());
+        let root: Certificate = prepared_root
+            .assemble(signature.to_bitstring().unwrap())
+            .unwrap();
+
+        let mut prepared_leaf = prepare_signer_certificate(
+            &leaf_key,
+            &root_key,
+            issuer.clone(),
+            TestPki::DEFAULT_SUBJECT.parse().unwrap(),
+            TestPki::CRL_URL.to_string(),
+            default_validity(),
+            eku,
+        );
+        let signature: Signature<P> = root_key.sign(&prepared_leaf.finalize().unwrap());
+        let leaf: Certificate = prepared_leaf
+            .assemble(signature.to_bitstring().unwrap())
+            .unwrap();
+
+        Self {
+            root,
+            leaf,
+            root_key,
+            leaf_key,
+            issuer,
+        }
+    }
+
+    /// See [`TestPki::fetcher_revoking`].
+    pub fn fetcher_revoking(&self, revoked_serials: &[SerialNumber]) -> StaticCrlFetcher {
+        let der = create_crl_signed_with(
+            self.issuer.clone(),
+            &self.root,
+            P::OID,
+            |tbs| {
+                let signature: crate::cose::ml_dsa::Signature<P> = self.root_key.sign(tbs);
+                signature.to_bitstring().unwrap()
+            },
+            revoked_serials,
+        );
+        StaticCrlFetcher {
+            crl: CertificateList::from_der(&der).expect("built an undecodable CRL"),
+        }
+    }
+
+    pub fn fetcher(&self) -> StaticCrlFetcher {
+        self.fetcher_revoking(&[])
+    }
+
+    pub fn x5chain(&self) -> X5Chain {
+        X5Chain::builder()
+            .with_certificate(self.leaf.clone())
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    pub fn registry(
+        &self,
+        purpose: trust_anchor::TrustPurpose,
+    ) -> trust_anchor::TrustAnchorRegistry {
+        trust_anchor::TrustAnchorRegistry {
+            anchors: vec![trust_anchor::TrustAnchor {
+                certificate: self.root.clone(),
+                purpose,
+            }],
+        }
+    }
+}
+
 /// Serves one fixed CRL for every URL asked of it.
 ///
 /// No HTTP involved, so it works without the `reqwest` feature.
@@ -501,6 +607,27 @@ pub(crate) fn create_crl(
     root_key: &p256::ecdsa::SigningKey,
     revoked_serials: &[SerialNumber],
 ) -> Vec<u8> {
+    create_crl_signed_with(
+        issuer,
+        root_cert,
+        const_oid::db::rfc5912::ECDSA_WITH_SHA_256,
+        |tbs| {
+            let signature: ecdsa::Signature<NistP256> = root_key.sign(tbs);
+            signature.to_der().to_bitstring().unwrap()
+        },
+        revoked_serials,
+    )
+}
+
+/// [`create_crl`] for a root key of any algorithm: `sign` returns the `signatureValue`
+/// over the to-be-signed CRL, and `algorithm` is the OID of its signature algorithm.
+pub(crate) fn create_crl_signed_with(
+    issuer: Name,
+    root_cert: &Certificate,
+    algorithm: ObjectIdentifier,
+    sign: impl FnOnce(&[u8]) -> der::asn1::BitString,
+    revoked_serials: &[SerialNumber],
+) -> Vec<u8> {
     use der::Encode;
 
     let now = std::time::SystemTime::now();
@@ -525,7 +652,7 @@ pub(crate) fn create_crl(
     let tbs = TbsCertList {
         version: Version::V2,
         signature: x509_cert::spki::AlgorithmIdentifierOwned {
-            oid: const_oid::db::rfc5912::ECDSA_WITH_SHA_256,
+            oid: algorithm,
             parameters: None,
         },
         issuer,
@@ -536,15 +663,15 @@ pub(crate) fn create_crl(
     };
 
     let tbs_bytes = tbs.to_der().unwrap();
-    let signature: ecdsa::Signature<NistP256> = root_key.sign(&tbs_bytes);
+    let signature = sign(&tbs_bytes);
 
     CertificateList {
         tbs_cert_list: tbs,
         signature_algorithm: x509_cert::spki::AlgorithmIdentifierOwned {
-            oid: const_oid::db::rfc5912::ECDSA_WITH_SHA_256,
+            oid: algorithm,
             parameters: None,
         },
-        signature: signature.to_der().to_bitstring().unwrap(),
+        signature,
     }
     .to_der()
     .unwrap()

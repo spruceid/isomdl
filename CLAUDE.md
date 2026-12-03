@@ -48,6 +48,8 @@ CI sets `RUSTFLAGS="-Dwarnings"` and `RUSTDOCFLAGS="-Dwarnings"` — all warning
 
 - **`cli`** — Enables the `isomdl-utils` binary (clap, tokio).
 - **`reqwest`** — HTTP client for CRL (Certificate Revocation List) fetching (reqwest, moka cache).
+- **`ml-dsa`** — ML-DSA-44/65/87 signatures for COSE and X.509 (RustCrypto `ml-dsa`). Not in
+  ISO/IEC 18013-5. `CoseKey::AKP` parses without it; verifying with one needs it.
 - No default features are enabled.
 
 ## Architecture
@@ -81,6 +83,11 @@ CI sets `RUSTFLAGS="-Dwarnings"` and `RUSTDOCFLAGS="-Dwarnings"` — all warning
 - **`vical/`** — VICAL (Verifiable Identity Credential Attestation List) support.
 - **`cbor`** — CBOR encoding/decoding utilities (wraps `ciborium`).
 - **`cose`** — COSE sign1/mac0 operations (wraps `coset`).
+  - **`PublicKey`** — the one enum that decides which signature algorithms are verified
+    (P-256, P-384, ML-DSA). Every verifier goes through `PublicKey::from_certificate` or
+    `from_cose_key`; add an algorithm there, not at the call sites.
+  - **`ml_dsa`** (`ml-dsa` feature) — wrappers that give the `ml-dsa` crate's types the
+    `signature` 2 traits the rest of the crate uses (`ml-dsa` itself is on `signature` 3).
 
 ### Device State Machine
 
@@ -118,7 +125,8 @@ The reader side is simpler: `SessionManager` with `establish_session` and `handl
   because `tests/` links the library without `cfg(test)`, so the PKI and issuance helpers
   are unreachable there.
 - `src/presentation/test_utils.rs` (`#[cfg(test)]`) has `TestExchange` and the shared doc
-  type / namespace constants; `src/definitions/x509/tests.rs` has `TestPki`.
+  type / namespace constants; `src/definitions/x509/tests.rs` has `TestPki` and
+  `MlDsaTestPki`.
 - Test data lives in `tests/data/` and `test/` (per-module fixtures).
 - Uses `#[tokio::test]`, `#[test_log::test(tokio::test)]`, and `rstest` for parameterized tests.
 - `wiremock` for HTTP mocking (CRL tests).

@@ -62,7 +62,7 @@ generic-array = "=0.14.7"
 strum = "0.24"
 strum_macros = "0.24"
 
-coset = "0.3.8"
+coset = "0.4.2"
 ciborium = "0.2.2"
 flate2 = "1.1"
 digest = "0.10.7"
@@ -73,11 +73,13 @@ async-trait = "0.1"
 reqwest = { version = "0.12", optional = true, default-features = false, features = ["rustls-tls"] }
 moka = { version = "0.12", optional = true, features = ["future"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"], optional = true }
 
 [features]
 default = []
 cli = ["dep:clap", "dep:clap-stdin", "dep:tokio"]
 reqwest = ["dep:reqwest", "dep:moka"]
+ml-dsa = ["dep:ml-dsa"]
 
 [dev-dependencies]
 hex = "0.4.3"

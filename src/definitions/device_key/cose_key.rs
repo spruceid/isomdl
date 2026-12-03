@@ -3,6 +3,9 @@
 //! This module provides the [CoseKey] enum, which represents a `COSE_Key` object as defined in `RFC-8152`.  
 //! It supports two key types: `EC2 (Elliptic Curve)` and `OKP (Octet Key Pair).
 //!
+//! Beyond ISO/IEC 18013-5, it also reads and writes `AKP` (Algorithm Key Pair) keys for
+//! ML-DSA. Verifying with one needs the `ml-dsa` feature.
+//!
 //! # Examples
 //!
 //! ```ignore
@@ -35,8 +38,50 @@ use ssi_jwk::JWK;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "ciborium::Value", into = "ciborium::Value")]
 pub enum CoseKey {
-    EC2 { crv: EC2Curve, x: Vec<u8>, y: EC2Y },
-    OKP { crv: OKPCurve, x: Vec<u8> },
+    EC2 {
+        crv: EC2Curve,
+        x: Vec<u8>,
+        y: EC2Y,
+    },
+    OKP {
+        crv: OKPCurve,
+        x: Vec<u8>,
+    },
+    /// An Algorithm Key Pair: the key type of ML-DSA. `public_key` is the `pub` parameter.
+    AKP {
+        alg: AKPAlgorithm,
+        public_key: Vec<u8>,
+    },
+}
+
+/// The algorithm of an AKP key. Unlike for the other key types, `alg` is required: it is
+/// what tells the keys of two parameter sets apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AKPAlgorithm {
+    MlDsa44,
+    MlDsa65,
+    MlDsa87,
+}
+
+impl From<AKPAlgorithm> for Algorithm {
+    fn from(alg: AKPAlgorithm) -> Algorithm {
+        match alg {
+            AKPAlgorithm::MlDsa44 => Algorithm::ML_DSA_44,
+            AKPAlgorithm::MlDsa65 => Algorithm::ML_DSA_65,
+            AKPAlgorithm::MlDsa87 => Algorithm::ML_DSA_87,
+        }
+    }
+}
+
+impl TryFrom<i128> for AKPAlgorithm {
+    type Error = Error;
+
+    fn try_from(alg: i128) -> Result<Self, Error> {
+        [Self::MlDsa44, Self::MlDsa65, Self::MlDsa87]
+            .into_iter()
+            .find(|akp| Algorithm::from(*akp) as i128 == alg)
+            .ok_or(Error::UnsupportedAlgorithm)
+    }
 }
 
 /// The sign bit or value of the y-coordinate for the EC point.
@@ -80,8 +125,14 @@ pub enum Error {
     #[error("This implementation of COSE_Key only supports P-256, P-384, P-521, Ed25519 and Ed448 elliptic curves"
     )]
     UnsupportedCurve,
-    #[error("This implementation of COSE_Key only supports EC2 and OKP keys")]
+    #[error("This implementation of COSE_Key only supports EC2, OKP and AKP keys")]
     UnsupportedKeyType,
+    #[error("COSE_Key of kty 'AKP' missing alg")]
+    AKPMissingAlg,
+    #[error("COSE_Key of kty 'AKP' missing public key")]
+    AKPMissingPub,
+    #[error("This implementation of COSE_Key only supports ML-DSA-44, ML-DSA-65 and ML-DSA-87 for AKP keys")]
+    UnsupportedAlgorithm,
     #[error("Could not reconstruct coordinates from the provided COSE_Key")]
     InvalidCoseKey,
     #[error("Constructing a JWK from CoseKey with point-compression is not supported.")]
@@ -114,6 +165,7 @@ impl CoseKey {
                 crv: OKPCurve::Ed25519,
                 ..
             } => Some(Algorithm::EdDSA),
+            CoseKey::AKP { alg, .. } => Some((*alg).into()),
             _ => None,
         }
     }
@@ -162,6 +214,23 @@ impl From<CoseKey> for ciborium::Value {
                     ciborium::Value::Bytes(x),
                 ));
             }
+            CoseKey::AKP { alg, public_key } => {
+                // kty: 1, AKP: 7
+                map.push((
+                    ciborium::Value::Integer(1.into()),
+                    ciborium::Value::Integer(7.into()),
+                ));
+                // alg: 3
+                map.push((
+                    ciborium::Value::Integer(3.into()),
+                    ciborium::Value::Integer((Algorithm::from(alg) as i64).into()),
+                ));
+                // pub: -1
+                map.push((
+                    ciborium::Value::Integer((-1).into()),
+                    ciborium::Value::Bytes(public_key),
+                ));
+            }
         }
         ciborium::Value::Map(map)
     }
@@ -179,6 +248,21 @@ impl TryFrom<ciborium::Value> for CoseKey {
                     Ok((k, v))
                 })
                 .collect::<Result<BTreeMap<_, _>, Error>>()?;
+            // AKP has its public key at -1, where EC2 and OKP have their curve.
+            if matches!(map.get(&1), Some(ciborium::Value::Integer(kty)) if i128::from(*kty) == 7) {
+                let alg = map
+                    .remove(&3)
+                    .and_then(|alg| alg.into_integer().ok())
+                    .ok_or(Error::AKPMissingAlg)?;
+                let public_key = map
+                    .remove(&-1)
+                    .and_then(|public_key| public_key.into_bytes().ok())
+                    .ok_or(Error::AKPMissingPub)?;
+                return Ok(Self::AKP {
+                    alg: i128::from(alg).try_into()?,
+                    public_key,
+                });
+            }
             match (map.remove(&1), map.remove(&-1), map.remove(&-2)) {
                 (
                     Some(ciborium::Value::Integer(i2)),
@@ -426,6 +510,8 @@ impl TryFrom<CoseKey> for JWK {
                 x509_thumbprint_sha1: None,
                 x509_thumbprint_sha256: None,
             },
+            // ssi-jwk 0.2 has no AKP key type.
+            CoseKey::AKP { .. } => return Err(Error::UnsupportedKeyType),
         })
     }
 }
@@ -467,5 +553,35 @@ mod test {
             key_bytes,
             "cbor encoding roundtrip failed"
         );
+    }
+
+    #[test]
+    fn akp_ml_dsa() {
+        let key = CoseKey::AKP {
+            alg: AKPAlgorithm::MlDsa65,
+            public_key: vec![1, 2, 3],
+        };
+        assert_eq!(key.signature_algorithm(), Some(Algorithm::ML_DSA_65));
+
+        // {1: 7, 3: -49, -1: h'010203'}
+        let key_bytes = <Vec<u8>>::from_hex("a3010703383020430 10203".replace(' ', "")).unwrap();
+        assert_eq!(cbor::to_vec(&key).unwrap(), key_bytes);
+        assert_eq!(cbor::from_slice::<CoseKey>(&key_bytes).unwrap(), key);
+    }
+
+    #[test]
+    fn akp_requires_a_supported_alg() {
+        let key = |alg: Option<i64>| {
+            let mut map = vec![
+                (ciborium::Value::from(1), ciborium::Value::from(7)),
+                (ciborium::Value::from(-1), ciborium::Value::Bytes(vec![1])),
+            ];
+            map.extend(alg.map(|alg| (ciborium::Value::from(3), ciborium::Value::from(alg))));
+            CoseKey::try_from(ciborium::Value::Map(map))
+        };
+        assert!(matches!(key(None), Err(Error::AKPMissingAlg)));
+        // ES256
+        assert!(matches!(key(Some(-7)), Err(Error::UnsupportedAlgorithm)));
+        assert!(key(Some(-48)).is_ok());
     }
 }

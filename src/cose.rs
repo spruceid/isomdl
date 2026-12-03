@@ -6,8 +6,13 @@ use coset::{iana, AsCborValue, TaggedCborSerializable};
 use crate::cose::serialized_as_cbor_value::SerializedAsCborValue;
 
 pub mod mac0;
+#[cfg(feature = "ml-dsa")]
+pub mod ml_dsa;
+mod public_key;
 mod serialized_as_cbor_value;
 pub mod sign1;
+
+pub use public_key::{PublicKey, PublicKeyError};
 
 /// Trait to represent the signature algorithm of a signer or verifier.
 pub trait SignatureAlgorithm {

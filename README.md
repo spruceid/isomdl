@@ -176,3 +176,19 @@ revoked".
 Worked examples of both:
 [an_eudi_pid_presents_end_to_end and a_custom_profile_validates_through_the_reader_api](src/presentation/tests/end_to_end.rs),
 and [a_custom_profile_can_express_eu_age_verification](src/definitions/x509/tests.rs).
+
+#### ML-DSA signatures
+
+With the `ml-dsa` feature, the library signs and verifies with ML-DSA-44, ML-DSA-65 and
+ML-DSA-87 (FIPS 204) wherever it does with ECDSA: the MSO, the device signature, reader
+authentication, the VICAL, the status list, and the certificates and CRLs behind them.
+`isomdl::cose::ml_dsa` has the key and signature types, which are signers for
+`Mdoc::builder().issue` and key pairs for `x509_cert::builder`. A device key is a
+`CoseKey::AKP`.
+
+ISO/IEC 18013-5 does not define ML-DSA, so this only works with a peer that makes the same
+choices: the COSE `AKP` key type with the `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`
+algorithms, and the NIST OIDs in X.509. Session encryption and MAC device authentication
+are still ECDH on P-256: an ML-DSA device key authenticates with a signature only.
+
+Worked examples: [ml_dsa.rs](src/presentation/tests/ml_dsa.rs).

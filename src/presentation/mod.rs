@@ -129,3 +129,7 @@ fn calculate_ble_ident(e_device_key: &Tag24<CoseKey>) -> Result<[u8; 16]> {
 #[cfg(test)]
 #[path = "tests/end_to_end.rs"]
 mod test;
+
+#[cfg(all(test, feature = "ml-dsa"))]
+#[path = "tests/ml_dsa.rs"]
+mod ml_dsa_test;

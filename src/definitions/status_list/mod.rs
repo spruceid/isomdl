@@ -5,7 +5,7 @@
 
 use crate::{
     cbor,
-    cose::MaybeTagged,
+    cose::{MaybeTagged, PublicKey},
     definitions::x509::{
         revocation::RevocationFetcher,
         trust_anchor::{TrustAnchor, TrustAnchorRegistry},
@@ -13,7 +13,7 @@ use crate::{
             validate_with_options, CertificateProfile, StatusListSignerProfile, ValidationOptions,
         },
         x5chain::X5CHAIN_COSE_HEADER_LABEL,
-        SupportedCurve, X5Chain,
+        X5Chain,
     },
     definitions::StatusListInfo,
 };
@@ -201,8 +201,8 @@ pub async fn verify_token<R: RevocationFetcher>(
     Ok(validation.revocation_errors)
 }
 
-/// ES256 with a P-256 key and ES384 with a P-384 key, as for the MSO. 12.3.6.3 also allows
-/// ES512, EdDSA and brainpool curves, which fail here.
+/// The algorithms of [`PublicKey`], as for the MSO. 12.3.6.3 also allows ES512, EdDSA and
+/// brainpool curves, which fail here.
 fn verify_signature(
     cose_sign1: &MaybeTagged<CoseSign1>,
     x5chain: &X5Chain,
@@ -218,25 +218,11 @@ fn verify_signature(
         ));
     }
 
-    let key_error = |e: anyhow::Error| StatusListError::Signature(e.to_string());
-    let result = match SupportedCurve::from_certificate(x5chain.end_entity_certificate()) {
-        Some(SupportedCurve::P256) => {
-            let key: p256::ecdsa::VerifyingKey =
-                x5chain.end_entity_public_key().map_err(key_error)?;
-            cose_sign1.verify::<_, p256::ecdsa::Signature>(&key, None, None)
-        }
-        Some(SupportedCurve::P384) => {
-            let key: p384::ecdsa::VerifyingKey =
-                x5chain.end_entity_public_key().map_err(key_error)?;
-            cose_sign1.verify::<_, p384::ecdsa::Signature>(&key, None, None)
-        }
-        None => {
-            return Err(StatusListError::Signature(
-                "the signer key is not on P-256 or P-384".into(),
-            ))
-        }
-    };
-    result.into_result().map_err(StatusListError::Signature)
+    PublicKey::from_certificate(x5chain.end_entity_certificate())
+        .map_err(|e| StatusListError::Signature(e.to_string()))?
+        .verify_cose_sign1(cose_sign1, None, None)
+        .into_result()
+        .map_err(StatusListError::Signature)
 }
 
 /// COSE header parameter `typ` (RFC 9596).

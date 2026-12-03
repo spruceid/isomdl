@@ -1,25 +1,22 @@
 use crate::cbor;
 use crate::cose::mac0::VerificationResult as Mac0VerificationResult;
 use crate::cose::sign1::VerificationResult;
+use crate::cose::PublicKey;
 use crate::definitions::device_response::Document;
 use crate::definitions::issuer_signed;
 use crate::definitions::issuer_signed::IssuerNamespaces;
 use crate::definitions::session::{derive_e_mac_key, get_shared_secret, SessionTranscript};
-use crate::definitions::x509::{SupportedCurve, X5Chain};
+use crate::definitions::x509::X5Chain;
 use crate::definitions::DeviceAuth;
 use crate::definitions::Mso;
 use crate::definitions::{device_signed::DeviceAuthentication, helpers::Tag24};
 use crate::presentation::reader::Error;
 use anyhow::Result;
 use digest::Mac;
-use elliptic_curve::generic_array::GenericArray;
 use hmac::Hmac;
 use issuer_signed::IssuerSigned;
-use p256::{FieldBytes, NistP256};
-use p384::NistP384;
+use p256::FieldBytes;
 use sha2::Sha256;
-use ssi_jwk::Params;
-use ssi_jwk::JWK as SsiJwk;
 
 /// Verify issuer data authentication and return the signature-verified [`Mso`].
 ///
@@ -28,36 +25,10 @@ use ssi_jwk::JWK as SsiJwk;
 /// **not** check the MSO's `validity_info` window — callers should feed the returned
 /// MSO to [`check_mso_validity`] against their validation time.
 pub fn issuer_authentication(x5chain: X5Chain, issuer_signed: &IssuerSigned) -> Result<Mso, Error> {
-    let curve = SupportedCurve::from_certificate(x5chain.end_entity_certificate())
-        .ok_or_else(|| Error::IssuerPublicKey(anyhow::anyhow!("unsupported curve")))?;
+    let signer_key = PublicKey::from_certificate(x5chain.end_entity_certificate())
+        .map_err(|e| Error::IssuerPublicKey(e.into()))?;
 
-    let verification_result =
-        match curve {
-            SupportedCurve::P256 => {
-                let signer_key: ecdsa::VerifyingKey<p256::NistP256> = x5chain
-                    .end_entity_public_key()
-                    .map_err(Error::IssuerPublicKey)?;
-                issuer_signed
-                    .issuer_auth
-                    .verify::<ecdsa::VerifyingKey<p256::NistP256>, p256::ecdsa::Signature>(
-                        &signer_key,
-                        None,
-                        None,
-                    )
-            }
-            SupportedCurve::P384 => {
-                let signer_key: ecdsa::VerifyingKey<p384::NistP384> = x5chain
-                    .end_entity_public_key()
-                    .map_err(Error::IssuerPublicKey)?;
-                issuer_signed
-                    .issuer_auth
-                    .verify::<ecdsa::VerifyingKey<p384::NistP384>, p384::ecdsa::Signature>(
-                        &signer_key,
-                        None,
-                        None,
-                    )
-            }
-        };
+    let verification_result = signer_key.verify_cose_sign1(&issuer_signed.issuer_auth, None, None);
 
     verification_result
         .into_result()
@@ -165,10 +136,7 @@ pub fn device_authentication<S>(
 where
     S: SessionTranscript + Clone,
 {
-    let device_key = mso.device_key_info.device_key.clone();
-    // Clone for MAC ECDH before consuming via JWK conversion
-    let s_device_key = device_key.clone();
-    let jwk = SsiJwk::try_from(device_key)?;
+    let device_key = &mso.device_key_info.device_key;
 
     let namespaces_bytes = &document.device_signed.namespaces;
     let device_auth: &DeviceAuth = &document.device_signed.device_auth;
@@ -182,68 +150,20 @@ where
     let cbor_payload = cbor::to_vec(&detached_payload)?;
 
     match device_auth {
-        DeviceAuth::DeviceSignature(device_signature) => match jwk.params {
-            Params::EC(ref p) => {
-                let x_coordinate = p.x_coordinate.clone();
-                let y_coordinate = p.y_coordinate.clone();
-                let (Some(x), Some(y)) = (x_coordinate, y_coordinate) else {
-                    return Err(Error::MdocAuth(
-                        "device key jwk is missing coordinates".to_string(),
-                    ));
-                };
+        DeviceAuth::DeviceSignature(device_signature) => {
+            let verifying_key = PublicKey::from_cose_key(device_key)
+                .map_err(|e| Error::MdocAuth(format!("device key: {e}")))?;
 
-                let curve_name = p.curve.as_ref().ok_or_else(|| {
-                    Error::MdocAuth("device key JWK missing 'crv' parameter".to_string())
-                })?;
-
-                let curve = SupportedCurve::from_jwk_crv(curve_name)
-                    .ok_or_else(|| Error::MdocAuth(format!("unsupported curve: {curve_name}")))?;
-
-                let result = match curve {
-                    SupportedCurve::P256 => {
-                        let encoded_point = p256::EncodedPoint::from_affine_coordinates(
-                            GenericArray::from_slice(x.0.as_slice()),
-                            GenericArray::from_slice(y.0.as_slice()),
-                            false,
-                        );
-                        let verifying_key =
-                            ecdsa::VerifyingKey::<NistP256>::from_encoded_point(&encoded_point)?;
-                        device_signature
-                            .verify::<ecdsa::VerifyingKey<NistP256>, p256::ecdsa::Signature>(
-                                &verifying_key,
-                                Some(&cbor_payload),
-                                None,
-                            )
-                    }
-                    SupportedCurve::P384 => {
-                        let encoded_point = p384::EncodedPoint::from_affine_coordinates(
-                            GenericArray::from_slice(x.0.as_slice()),
-                            GenericArray::from_slice(y.0.as_slice()),
-                            false,
-                        );
-                        let verifying_key =
-                            ecdsa::VerifyingKey::<NistP384>::from_encoded_point(&encoded_point)?;
-                        device_signature
-                            .verify::<ecdsa::VerifyingKey<NistP384>, p384::ecdsa::Signature>(
-                                &verifying_key,
-                                Some(&cbor_payload),
-                                None,
-                            )
-                    }
-                };
-
-                match result {
-                    VerificationResult::Success => Ok(()),
-                    VerificationResult::Failure(e) => Err(Error::MdocAuth(format!(
-                        "failed verifying device signature: {e}"
-                    ))),
-                    VerificationResult::Error(e) => Err(Error::MdocAuth(format!(
-                        "error verifying device signature: {e}"
-                    ))),
-                }
+            match verifying_key.verify_cose_sign1(device_signature, Some(&cbor_payload), None) {
+                VerificationResult::Success => Ok(()),
+                VerificationResult::Failure(e) => Err(Error::MdocAuth(format!(
+                    "failed verifying device signature: {e}"
+                ))),
+                VerificationResult::Error(e) => Err(Error::MdocAuth(format!(
+                    "error verifying device signature: {e}"
+                ))),
             }
-            _ => Err(Error::MdocAuth("Unsupported device_key type".to_string())),
-        },
+        }
         DeviceAuth::DeviceMac(device_mac) => {
             // MAC authentication is only defined for cipher suite 1 (ISO 18013-5 §9.1.3.5),
             // which uses P-256. Other curves are not supported for COSE_Mac0.
@@ -252,7 +172,7 @@ where
             let private_key =
                 p256::SecretKey::from_bytes(FieldBytes::from_slice(e_reader_key_private))
                     .map_err(|e| Error::MdocAuth(format!("invalid reader private key: {e}")))?;
-            let shared_secret = get_shared_secret(s_device_key, &private_key.into())
+            let shared_secret = get_shared_secret(device_key.clone(), &private_key.into())
                 .map_err(|e| Error::MdocAuth(format!("ECDH with SDeviceKey failed: {e}")))?;
             let session_transcript_bytes =
                 Tag24::new(session_transcript.clone()).map_err(|_| Error::CborDecodingError)?;

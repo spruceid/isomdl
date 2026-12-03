@@ -67,6 +67,8 @@ impl DeviceSession for TestDeviceSession {
     }
 }
 
+type DeviceSigner = Box<dyn Fn(&[u8]) -> Vec<u8>>;
+
 /// Builds plaintext [`DeviceResponse`]s from issued mdocs.
 ///
 /// ## Same doc type twice
@@ -78,6 +80,8 @@ impl DeviceSession for TestDeviceSession {
 pub(crate) struct TestExchange {
     session: TestDeviceSession,
     device_key: SigningKey,
+    /// Replaces `device_key` for COSE_Sign1, for a device key of another algorithm.
+    device_signer: Option<DeviceSigner>,
     e_reader_key_private: [u8; 32],
 }
 
@@ -110,6 +114,18 @@ impl TestExchange {
         Self::with_auth_type(mdocs, DeviceAuthType::Mac0)
     }
 
+    /// As [`TestExchange::new`], for mdocs whose device key is not the fixture one:
+    /// `signer` produces the device signature.
+    pub(crate) fn with_device_signer(
+        mdocs: impl IntoIterator<Item = Mdoc>,
+        signer: impl Fn(&[u8]) -> Vec<u8> + 'static,
+    ) -> Self {
+        Self {
+            device_signer: Some(Box::new(signer)),
+            ..Self::new(mdocs)
+        }
+    }
+
     fn with_auth_type(
         mdocs: impl IntoIterator<Item = Mdoc>,
         device_auth_type: DeviceAuthType,
@@ -131,6 +147,7 @@ impl TestExchange {
                 device_auth_type,
             },
             device_key: Self::device_signing_key(),
+            device_signer: None,
             e_reader_key_private,
         }
     }
@@ -167,12 +184,13 @@ impl TestExchange {
             .get_next_signature_payload()
             .map(|(id, payload)| (id, payload.to_vec()))
         {
-            let tag = match &e_mac_key {
-                None => {
+            let tag = match (&e_mac_key, &self.device_signer) {
+                (None, Some(signer)) => signer(&payload),
+                (None, None) => {
                     let signature: Signature = self.device_key.sign(&payload);
                     signature.to_vec()
                 }
-                Some(key) => {
+                (Some(key), _) => {
                     let mut mac = Hmac::<Sha256>::new_from_slice(key)
                         .expect("HMAC accepts keys of any length");
                     mac.update(&payload);
@@ -458,6 +476,29 @@ impl TestReader {
         pki: &TestPki,
         valid: bool,
     ) -> DocRequest {
+        self.doc_request_signed_with(
+            items_request,
+            pki.x5chain(),
+            coset::iana::Algorithm::ES256,
+            |payload| {
+                if valid {
+                    let signature: Signature = pki.leaf_key.sign(payload);
+                    signature.to_vec()
+                } else {
+                    vec![0u8; 64]
+                }
+            },
+        )
+    }
+
+    /// [`signed_doc_request`](Self::signed_doc_request) for a reader key of any algorithm.
+    pub(crate) fn doc_request_signed_with(
+        &self,
+        items_request: ItemsRequest,
+        x5chain: crate::definitions::x509::X5Chain,
+        algorithm: coset::iana::Algorithm,
+        sign: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> DocRequest {
         let items_request = Tag24::new(items_request).expect("failed to encode the items request");
 
         let detached = crate::cbor::to_vec(
@@ -470,11 +511,9 @@ impl TestReader {
         )
         .expect("failed to encode reader authentication bytes");
 
-        let protected = coset::HeaderBuilder::new()
-            .algorithm(coset::iana::Algorithm::ES256)
-            .build();
+        let protected = coset::HeaderBuilder::new().algorithm(algorithm).build();
         let unprotected = coset::HeaderBuilder::new()
-            .value(X5CHAIN_COSE_HEADER_LABEL, pki.x5chain().into_cbor())
+            .value(X5CHAIN_COSE_HEADER_LABEL, x5chain.into_cbor())
             .build();
         let prepared = crate::cose::sign1::PreparedCoseSign1::new(
             coset::CoseSign1Builder::new()
@@ -486,12 +525,7 @@ impl TestReader {
         )
         .expect("failed to prepare reader auth");
 
-        let signature = if valid {
-            let signature: Signature = pki.leaf_key.sign(prepared.signature_payload());
-            signature.to_vec()
-        } else {
-            vec![0u8; 64]
-        };
+        let signature = sign(prepared.signature_payload());
 
         DocRequest {
             reader_auth: Some(prepared.finalize(signature)),

@@ -270,7 +270,10 @@ fn minimal_test_mdoc_builder() -> Builder {
 /// [`minimal_test_mdoc_builder`] with the doc type and validity window chosen by the
 /// caller. The namespaces are the mDL ones regardless of doc type — tests that care
 /// about the doc type do not care what is inside it.
-fn minimal_test_mdoc_builder_for(doc_type: &str, validity_info: ValidityInfo) -> Builder {
+pub(crate) fn minimal_test_mdoc_builder_for(
+    doc_type: &str,
+    validity_info: ValidityInfo,
+) -> Builder {
     let doc_type = doc_type.to_string();
     let isomdl_namespace = String::from("org.iso.18013.5.1");
     let aamva_namespace = String::from("org.iso.18013.5.1.aamva");

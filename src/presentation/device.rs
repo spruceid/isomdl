@@ -18,7 +18,7 @@
 //! `simulated_device_and_reader_state.rs` which uses `State` pattern, `Arc` and `Mutex`.
 use crate::{
     cbor::{self, CborError},
-    cose::{mac0::PreparedCoseMac0, sign1::PreparedCoseSign1, MaybeTagged},
+    cose::{mac0::PreparedCoseMac0, sign1::PreparedCoseSign1, MaybeTagged, PublicKey},
     definitions::{
         device_engagement::{
             nfc::{NegotiatedBleInfo, NegotiatedCarrierInfo},
@@ -52,8 +52,7 @@ use crate::{
 };
 use coset::Label;
 use coset::{CoseMac0Builder, CoseSign1, CoseSign1Builder};
-use p256::{FieldBytes, NistP256};
-use p384::NistP384;
+use p256::FieldBytes;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use session::SessionTranscript180135;
@@ -948,51 +947,19 @@ impl SessionManager {
             }
         };
 
-        // Verify signature using the appropriate curve based on the certificate's key type
-        let Some(curve) = x509::SupportedCurve::from_certificate(x5chain.end_entity_certificate())
-        else {
-            outcome.errors.push(
-                "Processing: unsupported or missing curve OID in reader certificate".to_string(),
-            );
-            return outcome;
+        // Verify the signature with the key of the reader certificate.
+        let verifier = match PublicKey::from_certificate(x5chain.end_entity_certificate()) {
+            Ok(verifier) => verifier,
+            Err(e) => {
+                outcome.errors.push(format!(
+                    "Processing: reader public key cannot be decoded: {e}"
+                ));
+                return outcome;
+            }
         };
 
-        let verification_result = match curve {
-            x509::SupportedCurve::P256 => {
-                let verifier: ecdsa::VerifyingKey<NistP256> = match x5chain.end_entity_public_key()
-                {
-                    Ok(v) => v,
-                    Err(e) => {
-                        outcome.errors.push(format!(
-                            "Processing: reader public key cannot be decoded: {e}"
-                        ));
-                        return outcome;
-                    }
-                };
-                reader_auth.verify::<ecdsa::VerifyingKey<NistP256>, p256::ecdsa::Signature>(
-                    &verifier,
-                    Some(&detached_payload),
-                    None,
-                )
-            }
-            x509::SupportedCurve::P384 => {
-                let verifier: ecdsa::VerifyingKey<NistP384> = match x5chain.end_entity_public_key()
-                {
-                    Ok(v) => v,
-                    Err(e) => {
-                        outcome.errors.push(format!(
-                            "Processing: reader public key cannot be decoded: {e}"
-                        ));
-                        return outcome;
-                    }
-                };
-                reader_auth.verify::<ecdsa::VerifyingKey<NistP384>, p384::ecdsa::Signature>(
-                    &verifier,
-                    Some(&detached_payload),
-                    None,
-                )
-            }
-        };
+        let verification_result =
+            verifier.verify_cose_sign1(&reader_auth, Some(&detached_payload), None);
 
         if let Err(e) = verification_result.into_result() {
             outcome.errors.push(format!(

@@ -1,6 +1,6 @@
 pub mod revocation;
 pub mod trust_anchor;
-mod util;
+pub(crate) mod util;
 pub mod validation;
 pub mod x5chain;
 
